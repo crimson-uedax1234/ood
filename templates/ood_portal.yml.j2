@@ -1,0 +1,16 @@
+servername: {{ ansible_host }}
+
+auth:
+  - 'AuthType Basic'
+  - 'AuthName "Open OnDemand"'
+  - 'AuthBasicProvider PAM'
+  - 'AuthPAMService ood'
+  - 'Require valid-user'
+
+ssl:
+  - 'SSLCertificateKeyFile "/etc/pki/tls/private/server.key"'
+  - 'SSLCertificateFile "/etc/pki/tls/certs/server.crt"'
+
+node_uri: '/node'
+rnode_uri: '/rnode'
+

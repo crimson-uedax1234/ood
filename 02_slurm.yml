@@ -1,0 +1,243 @@
+- hosts: all
+  become: yes
+  tasks:
+    ######################################################################
+    # 1) Install dependencies
+    ######################################################################
+    - name: Install Slurm and MariaDB dependencies
+      dnf:
+        name:
+          - gcc-c++
+          - gcc-gfortran
+          - autoconf
+          - automake
+          - rpm-build
+          - pam-devel
+          - perl
+          - readline-devel
+          - dbus-glib-devel
+          - wget
+          - munge
+          - munge-libs
+          - munge-devel
+          - mariadb-server
+          - mariadb-devel
+        state: present
+
+    ######################################################################
+    # 2) Start Munge and MariaDB
+    ######################################################################
+    - name: Create Munge key
+      command: /usr/sbin/create-munge-key
+      args:
+        creates: /etc/munge/munge.key
+
+    - name: Ensure Munge service is enabled and started
+      systemd:
+        name: munge
+        state: started
+        enabled: yes
+
+    - name: Ensure MariaDB service is enabled and started
+      systemd:
+        name: mariadb
+        state: started
+        enabled: yes
+
+    ######################################################################
+    # 3) Configure MariaDB for Slurm
+    ######################################################################
+    - name: Install python3-pip
+      ansible.builtin.dnf:
+        name: python3-pip
+        state: present
+
+    - name: Install PyMySQL via pip
+      ansible.builtin.pip:
+        name: PyMySQL
+        executable: pip3
+
+    - name: Adjust MariaDB configuration
+      lineinfile:
+        path: /etc/my.cnf.d/mariadb-server.cnf
+        regexp: "{{ item.regexp }}"
+        line: "{{ item.line }}"
+      loop:
+        - { regexp: '^innodb_buffer_pool_size', line: 'innodb_buffer_pool_size=4096M' }
+        - { regexp: '^innodb_lock_wait_timeout', line: 'innodb_lock_wait_timeout=900' }
+
+    - name: Create slurm_acct_db database
+      community.mysql.mysql_db:
+        name: slurm_acct_db
+        state: present
+        login_unix_socket: /var/lib/mysql/mysql.sock
+
+    - name: Create slurm DB user
+      community.mysql.mysql_user:
+        name: slurm
+        host: localhost
+        password: "Passw0rd"
+        priv: "slurm_acct_db.*:ALL"
+        state: present
+        login_unix_socket: /var/lib/mysql/mysql.sock
+
+    ######################################################################
+    # 4) Build and install Slurm RPMs
+    ######################################################################
+    - name: Download Slurm 24.05.3 source tarball
+      ansible.builtin.get_url:
+        url: https://download.schedmd.com/slurm/slurm-24.05.3.tar.bz2
+        dest: /root/slurm-24.05.3.tar.bz2
+        mode: '0644'
+
+    - name: Build Slurm RPMs
+      ansible.builtin.command: rpmbuild -ta /root/slurm-24.05.3.tar.bz2
+      args:
+        chdir: /root
+        creates: /root/rpmbuild/RPMS/aarch64/slurm-24.05.3-1.el9.aarch64.rpm
+
+    - name: Install Slurm RPMs
+      dnf:
+        name:
+          - /root/rpmbuild/RPMS/aarch64/slurm-24.05.3-1.el9.aarch64.rpm
+          - /root/rpmbuild/RPMS/aarch64/slurm-slurmctld-24.05.3-1.el9.aarch64.rpm
+          - /root/rpmbuild/RPMS/aarch64/slurm-slurmdbd-24.05.3-1.el9.aarch64.rpm
+          - /root/rpmbuild/RPMS/aarch64/slurm-slurmd-24.05.3-1.el9.aarch64.rpm
+        state: present
+        disable_gpg_check: yes
+
+    ######################################################################
+    # 5) Create slurm user and directories
+    ######################################################################
+    - name: Create slurm user
+      ansible.builtin.user:
+        name: slurm
+        system: yes
+        shell: /sbin/nologin
+        home: /var/lib/slurm
+        createhome: yes
+
+    - name: Create directories
+      ansible.builtin.file:
+        path: "{{ item.path }}"
+        state: directory
+        owner: slurm
+        group: slurm
+        mode: "{{ item.mode | default('0755') }}"
+      loop:
+        - { path: /var/spool/slurmctld }
+        - { path: /var/spool/slurmd }
+        - { path: /var/log/slurm }
+        - { path: /etc/slurm }
+
+    ######################################################################
+    # 6) Copy example config files
+    ######################################################################
+    - name: Copy Slurm config templates
+      ansible.builtin.template:
+        src: "{{ item.src }}"
+        dest: "{{ item.dest }}"
+        owner: slurm
+        group: slurm
+        mode: '0644'
+      loop:
+        - { src: slurm.conf.j2, dest: /etc/slurm/slurm.conf }
+        - { src: slurmdbd.conf.j2, dest: /etc/slurm/slurmdbd.conf }
+        - { src: cgroup.conf.j2, dest: /etc/slurm/cgroup.conf }
+
+    - name: Set slurmdbd.conf permission
+      ansible.builtin.file:
+        path: /etc/slurm/slurmdbd.conf
+        mode: '0600'
+
+    - name: Ensure /usr/local/bin exists
+      ansible.builtin.file:
+        path: /usr/local/bin
+        state: directory
+        mode: '0755'
+
+    - name: Create Slurm wrapper scripts
+      ansible.builtin.copy:
+        dest: "/usr/local/bin/{{ item.name }}"
+        mode: '0755'
+        content: |
+          #!/bin/bash
+          ARGS=()
+          while (( $# > 0 ))
+          do
+            if [ "$1" = '-M' ]; then
+              shift
+            else
+              ARGS=("${ARGS[@]}" "$1")
+            fi
+            shift
+          done
+          {{ item.bin }} ${ARGS[*]}
+      loop:
+        - { name: "sbatch",   bin: "/usr/bin/sbatch" }
+        - { name: "squeue",   bin: "/usr/bin/squeue" }
+        - { name: "scontrol", bin: "/usr/bin/scontrol" }
+        - { name: "scancel",  bin: "/usr/bin/scancel" }
+
+    ######################################################################
+    # 7) Enable and start Slurm services
+    ######################################################################
+    - name: Enable and start Slurm services
+      ansible.builtin.systemd:
+        name: "{{ item }}"
+        enabled: yes
+        state: started
+      loop:
+        - slurmdbd
+        - slurmd
+        - slurmctld
+
+    ######################################################################
+    # 8) Create a minimal test job 
+    ######################################################################
+- name: Submit a Slurm test job with dynamic JOBID
+  hosts: crimson   # inventoryでcrimsonノードを指定
+  become: yes
+  become_user: crimson
+  tasks:
+
+    - name: Create testjob.sh
+      copy:
+        dest: /home/crimson/testjob.sh
+        content: |
+          #!/bin/bash
+          id
+          pwd
+          hostname
+          date
+          sleep 60
+          date
+        mode: '0755'
+
+    - name: Submit test job
+      ansible.builtin.shell: |
+        sbatch ~/testjob.sh
+      register: submit_job
+
+    - name: Extract job ID
+      set_fact:
+        job_id: "{{ submit_job.stdout.split()[-1] }}"
+
+    - name: Wait for job completion
+      ansible.builtin.shell: |
+        squeue -j {{ job_id }} -h
+      register: job_status
+      retries: 60       # 最大60回チェック
+      delay: 10         # 10秒おきに確認
+      until: job_status.stdout == ""
+      ignore_errors: yes
+
+    - name: Check if output file exists
+      ansible.builtin.stat:
+        path: /home/crimson/slurm-{{ job_id }}.out
+      register: slurm_out
+
+    - name: Show job output
+      ansible.builtin.command: cat /home/crimson/slurm-{{ job_id }}.out
+      when: slurm_out.stat.exists
+

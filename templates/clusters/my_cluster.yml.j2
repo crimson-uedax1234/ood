@@ -1,0 +1,29 @@
+---
+v2:
+  metadata:
+    title: "{{ cluster_title | default('My_Cluster') }}"
+  login:
+    host: "{{ inventory_hostname }}"
+  job:
+    adapter: "slurm"
+    cluster: "{{ cluster_name | default('my_cluster') }}"
+    bin: "/usr/bin"
+    conf: "/etc/slurm/slurm.conf"
+    bin_overrides:
+      sbatch: "/usr/local/bin/sbatch"
+      squeue: "/usr/local/bin/squeue"
+      scontrol: "/usr/local/bin/scontrol"
+      scancel: "/usr/local/bin/scancel"
+    copy_environment: false
+  batch_connect:
+    basic:
+      script_wrapper: |
+        module purge
+        %s
+    vnc:
+      script_wrapper: |
+        module purge
+        export PATH="/opt/TurboVNC/bin:$PATH"
+        export WEBSOCKIFY_CMD="/usr/bin/websockify"
+        %s
+

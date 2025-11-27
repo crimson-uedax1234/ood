@@ -1,0 +1,4 @@
+- import_playbook: 01_baseline.yml
+- import_playbook: 02_slurm.yml
+- import_playbook: 03_ood.yml
+

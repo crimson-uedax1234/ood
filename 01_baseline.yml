@@ -1,0 +1,62 @@
+- hosts: all
+  become: yes
+  tasks:
+    - name: Add crimson to /etc/hosts
+      lineinfile:
+        path: /etc/hosts
+        line: "192.168.64.x crimson.localdomain crimson"
+        state: present
+
+    - name: Disable firewalld
+      systemd:
+        name: firewalld
+        state: stopped
+        enabled: no
+
+    - name: Disable SELinux
+      replace:
+        path: /etc/selinux/config
+        regexp: '^SELINUX=.*'
+        replace: 'SELINUX=disabled'
+
+    - name: Install chrony and ntpstat
+      dnf:
+        name:
+          - chrony
+          - ntpstat
+        state: present
+
+    - name: Enable and start chronyd
+      systemd:
+        name: chronyd
+        enabled: yes
+        state: started
+
+    - name: Enable CRB repository (idempotent)
+      ansible.builtin.command: dnf config-manager --set-enabled crb
+      become: true
+      changed_when: false
+
+    - name: Install epel-release
+      ansible.builtin.package:
+        name: epel-release
+        state: present
+
+    - name: Refresh DNF cache
+      ansible.builtin.command: dnf makecache
+      become: true
+      changed_when: false
+
+    - name: Install XFCE and Base-X group packages
+      ansible.builtin.dnf:
+        name:
+          - "@xfce"
+          - "@base-x"
+        state: present
+
+    - name: Reboot the machine
+      ansible.builtin.reboot:
+        msg: "Reboot initiated by Ansible after installing XFCE"
+        connect_timeout: 5
+        reboot_timeout: 600
+

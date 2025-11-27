@@ -1,0 +1,5 @@
+[servers]
+crimson ansible_host=192.168.64.17
+[db]
+crimson ansible_host=192.168.64.17 ansible_user=root
+

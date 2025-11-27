@@ -1,0 +1,26 @@
+---
+attributes:
+  desktop:
+    label: "Desktop Environment"
+    widget: select
+    options:
+      {% for option in ['gnome', 'kde', 'mate', 'xfce'] %}
+      - "{{ option }}"
+      {% endfor %}
+  bc_vnc_idle: {{ bc_vnc_idle | default(0) }}
+  bc_vnc_resolution:
+    required: true
+  node_type: {{ node_type | default('null') }}
+
+form:
+  - cluster
+  - bc_vnc_idle
+  - desktop
+  - bc_account
+  - bc_num_hours
+  - bc_num_slots
+  - node_type
+  - bc_queue
+  - bc_vnc_resolution
+  - bc_email_on_started
+

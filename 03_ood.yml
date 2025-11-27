@@ -1,0 +1,203 @@
+- hosts: all
+  become: yes
+  vars:
+    cluster_name: "my_cluster"
+
+  tasks:
+
+    - name: Generate private key
+      ansible.builtin.command: >
+        openssl genrsa -out /etc/pki/tls/private/server.key 2048
+      register: keygen
+
+    - name: Generate CSR (non-interactive)
+      ansible.builtin.command: >
+        openssl req -new
+        -key /etc/pki/tls/private/server.key
+        -subj "/"
+        -out /etc/pki/tls/certs/server.csr
+
+    - name: Self-sign certificate
+      ansible.builtin.command: >
+        openssl x509 -days 3650 -req -sha256
+        -signkey /etc/pki/tls/private/server.key
+        -in /etc/pki/tls/certs/server.csr
+        -out /etc/pki/tls/certs/server.crt
+
+    - name: Fix certificate permissions
+      ansible.builtin.file:
+        path: /etc/pki/tls/certs/server.crt
+        mode: "0644"
+
+    - name: Install mod_authnz_pam
+      dnf:
+        name: mod_authnz_pam
+        state: present
+
+    - name: Ensure 55-authnz_pam.conf exists
+      file:
+        path: /etc/httpd/conf.modules.d/55-authnz_pam.conf
+        state: touch
+        owner: root
+        group: root
+        mode: '0644'
+
+    - name: Add LoadModule line for mod_authnz_pam (no duplicates)
+      lineinfile:
+        path: /etc/httpd/conf.modules.d/55-authnz_pam.conf
+        line: "LoadModule authnz_pam_module modules/mod_authnz_pam.so"
+        state: present
+        create: yes
+        insertafter: EOF
+
+    ##########################################################################
+    # 1) Install OOD packages
+    ##########################################################################
+    - name: OOD repository
+      dnf:
+        name:
+          - https://yum.osc.edu/ondemand/4.0/ondemand-release-web-4.0-1.el9.noarch.rpm
+        state: present
+        disable_gpg_check: yes
+
+    - name: Enable Ruby 3.3 and Node.js 20 modules
+      ansible.builtin.command: >
+        dnf module enable -y ruby:3.3 nodejs:20
+
+    - name: Install Open OnDemand
+      dnf:
+        name: ondemand
+        state: present
+
+    - name: Download TurboVNC repo file
+      get_url:
+        url: https://raw.githubusercontent.com/TurboVNC/repo/main/TurboVNC.repo
+        dest: /etc/yum.repos.d/TurboVNC.repo
+        mode: '0644'
+
+    - name: Install TurboVNC
+      dnf:
+        name: turbovnc
+        state: present
+
+    - name: Install websockify
+      dnf:
+        name:
+          - python3-websockify
+          - python-websockify-doc
+        state: present
+
+    ##########################################################################
+    # 2) Configure PAM for OOD (Linux version)
+    ##########################################################################
+    - name: Deploy PAM configuration for OOD
+      copy:
+        dest: /etc/pam.d/ood
+        content: |
+          #%PAM-1.0
+          auth       required     pam_unix.so
+          account    required     pam_unix.so
+          password   required     pam_unix.so
+          session    required     pam_unix.so
+        owner: root
+        group: root
+        mode: '0644'
+
+    - name: Ensure /etc/shadow readable by Apache group
+      file:
+        path: /etc/shadow
+        owner: root
+        group: apache
+        mode: '0640'
+
+    - name: Set ServerName in httpd.conf using inventory host IP
+      lineinfile:
+        path: /etc/httpd/conf/httpd.conf
+        regexp: '^ServerName'
+        line: "ServerName {{ ansible_host }}:80"
+        state: present
+        backup: yes
+
+    ##########################################################################
+    # 3) Configure OOD portal
+    ##########################################################################
+    - name: Create apps directory
+      ansible.builtin.file:
+        path: /etc/ood/config/apps
+        state: directory
+        owner: root
+        group: root
+        mode: '0755'
+
+    - name: Create bc_desktop directory
+      ansible.builtin.file:
+        path: /etc/ood/config/apps/bc_desktop
+        state: directory
+        owner: root
+        group: root
+        mode: '0755'
+
+    - name: Create cluster.d directory
+      ansible.builtin.file:
+        path: /etc/ood/config/clusters.d
+        state: directory
+        owner: root
+        group: root
+        mode: '0755'
+
+    - name: Configure my_cluster.yml from template
+      template:
+        src: templates/clusters/my_cluster.yml.j2
+        dest: /etc/ood/config/clusters.d/my_cluster.yml
+        owner: root
+        group: root
+        mode: '0644'
+
+    - name: Configure ood_portal.yml from template
+      template:
+        src: ood_portal.yml.j2
+        dest: /etc/ood/config/ood_portal.yml
+        owner: root
+        group: root
+        mode: '0644'
+
+    - name: Configure my_cluster.yml from template
+      template:
+        src: templates/bc_desktop/my_cluster.yml.j2
+        dest: /etc/ood/config/apps/bc_desktop/my_cluster.yml
+        owner: root
+        group: root
+        mode: '0644'
+    ##########################################################################
+    # 4) Deploy bc_desktop submit template with cluster
+    ##########################################################################
+    - name: Ensure bc_desktop submit directory exists recursively
+      file:
+        path: /etc/ood/config/apps/bc_desktop/submit
+        state: directory
+        owner: root
+        group: root
+        mode: '0755'
+        recurse: yes
+
+    - name: Deploy bc_desktop submit template
+      template:
+        src: bc_desktop/submit/submit.yml.erb.j2
+        dest: /etc/ood/config/apps/bc_desktop/submit/submit.yml.erb
+        owner: root
+        group: root
+        mode: '0644'
+      vars:
+        cluster_name: "my_cluster"
+
+    ##########################################################################
+    # 5) Update portal and restart
+    ##########################################################################
+    - name: Update OOD portal
+      command: /opt/ood/ood-portal-generator/sbin/update_ood_portal
+
+    - name: Restart httpd
+      systemd:
+        name: httpd
+        state: restarted
+
